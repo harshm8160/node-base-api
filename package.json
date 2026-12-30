@@ -1,0 +1,35 @@
+{
+  "name": "node-base-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "One base controller and one base service, so a new REST API needs almost no code. Express, Prisma, TypeScript.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "setup": "prisma generate && prisma db push && tsx prisma/seed.ts",
+    "dev": "tsx watch src/server.ts",
+    "test": "vitest run",
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.19.3",
+    "express": "^5.3.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.20.8",
+    "@types/supertest": "^7.2.1",
+    "prisma": "^6.19.3",
+    "supertest": "^7.3.2",
+    "tsx": "^4.23.18",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "effect": "^3.22.1",
+    "deepmerge-ts": "^8.0.0"
+  }
+}

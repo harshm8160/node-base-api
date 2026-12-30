@@ -1,0 +1,32 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Product {
+  id               Int      @id @default(autoincrement())
+  name             String
+  material         String
+  color            String
+  pricePerSqmCents Int
+  createdAt        DateTime @default(now())
+  quotes           Quote[]
+}
+
+model Quote {
+  id         Int      @id @default(autoincrement())
+  customerId Int
+  productId  Int
+  product    Product  @relation(fields: [productId], references: [id])
+  areaSqm    Float
+  totalCents Int
+  status     String   @default("draft")
+  validUntil DateTime
+  createdAt  DateTime @default(now())
+
+  @@index([customerId])
+}
