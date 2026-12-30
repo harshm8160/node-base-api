@@ -1,55 +1,58 @@
 import { Router, type Request, type Response } from 'express';
-import type { BaseService, Caller } from './BaseService';
-import { notFound, unauthorized } from './errors';
+import type { BaseService, RequestData } from './BaseService';
+import { notFound } from './errors';
 
 /**
  * Connects HTTP to a service: reads the request, calls the service, sends the answer.
  * It holds no business rules. Errors go to one handler in app.ts, because Express 5
  * passes a rejected promise on by itself, so no method here needs try/catch.
  */
-export class BaseController {
-  constructor(protected readonly service: BaseService<any>) {}
+export class BaseController<Service extends BaseService<any>> {
+  constructor(protected readonly service: Service) {}
 
   routes(): Router {
     const router = Router();
-    router.get('/', this.list);
-    router.get('/:id', this.get);
-    router.post('/', this.create);
-    router.patch('/:id', this.update);
-    router.delete('/:id', this.remove);
+    this.customRoutes(router);
+    router.get('/', (req, res) => this.handleList(req, res));
+    router.get('/:id', (req, res) => this.handleDetail(req, res));
+    router.post('/', (req, res) => this.handleCreate(req, res));
+    router.patch('/:id', (req, res) => this.handleUpdate(req, res));
+    router.delete('/:id', (req, res) => this.handleDelete(req, res));
     return router;
   }
 
-  list = async (req: Request, res: Response) => {
-    res.json(await this.service.list(req.query, caller(res)));
-  };
+  /** Extra endpoints of a child. They come first, so `/export` is not read as an id. */
+  protected customRoutes(_router: Router): void {}
 
-  get = async (req: Request, res: Response) => {
-    res.json(await this.service.get(recordId(req), caller(res)));
-  };
+  async handleList(req: Request, res: Response) {
+    res.json(await this.service.handleList(this.requestData(req, res)));
+  }
 
-  create = async (req: Request, res: Response) => {
-    res.status(201).json(await this.service.create(req.body, caller(res)));
-  };
+  async handleDetail(req: Request, res: Response) {
+    res.json(await this.service.handleDetail(this.recordId(req), this.requestData(req, res)));
+  }
 
-  update = async (req: Request, res: Response) => {
-    res.json(await this.service.update(recordId(req), req.body, caller(res)));
-  };
+  async handleCreate(req: Request, res: Response) {
+    res.status(201).json(await this.service.handleCreate(this.requestData(req, res)));
+  }
 
-  remove = async (req: Request, res: Response) => {
-    await this.service.remove(recordId(req), caller(res));
+  async handleUpdate(req: Request, res: Response) {
+    res.json(await this.service.handleUpdate(this.recordId(req), this.requestData(req, res)));
+  }
+
+  async handleDelete(req: Request, res: Response) {
+    await this.service.handleDelete(this.recordId(req), this.requestData(req, res));
     res.status(204).end();
-  };
-}
+  }
 
-function caller(res: Response): Caller {
-  if (!res.locals.caller) throw unauthorized();
-  return res.locals.caller;
-}
+  protected requestData(req: Request, res: Response): RequestData {
+    return { caller: res.locals.caller, body: req.body, query: req.query };
+  }
 
-/** `/products/abc` cannot name a row, so it gets the same 404 as an id that does not exist. */
-function recordId(req: Request): number {
-  const raw = String(req.params.id);
-  if (!/^[1-9]\d{0,8}$/.test(raw)) throw notFound('Record');
-  return Number(raw);
+  /** `/products/abc` cannot name a row, so it gets the same 404 as an id that does not exist. */
+  protected recordId(req: Request): number {
+    const raw = String(req.params.id);
+    if (!/^[1-9]\d{0,8}$/.test(raw)) throw notFound('record');
+    return Number(raw);
+  }
 }

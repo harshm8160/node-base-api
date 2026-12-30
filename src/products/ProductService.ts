@@ -1,7 +1,6 @@
 import type { Product } from '@prisma/client';
 import { z } from 'zod';
-import { BaseService } from '../base/BaseService';
-import { db } from '../db';
+import { BaseService, type ListArgs } from '../base/BaseService';
 
 const schema = z
   .object({
@@ -12,10 +11,8 @@ const schema = z
   })
   .strict();
 
-/** A plain resource. The base does all the work, so there are no methods here. */
+/** A simple resource. Everyone may read products, and only admins may change them. */
 export class ProductService extends BaseService<Product> {
-  protected readonly name = 'Product';
-  protected readonly model = db.product;
   protected readonly fields = {
     id: 'number',
     name: 'string',
@@ -25,4 +22,26 @@ export class ProductService extends BaseService<Product> {
   } as const;
   protected readonly createSchema = schema;
   protected readonly updateSchema = schema.partial();
+
+  constructor() {
+    super('product');
+  }
+
+  protected create(data: z.infer<typeof schema>): Promise<Product> {
+    return this.model.create({ data });
+  }
+
+  protected update(id: number, _existing: Product, data: Partial<z.infer<typeof schema>>): Promise<Product> {
+    return this.model.update({ where: { id }, data });
+  }
+
+  /** Old quotes still need the product, so it is archived and not removed. */
+  protected delete(id: number): Promise<Product> {
+    return this.model.update({ where: { id }, data: { archived: true } });
+  }
+
+  /** Overrides the base list: adds one condition, then lets the base do the rest. */
+  protected list(args: ListArgs) {
+    return super.list({ ...args, where: { AND: [args.where, { archived: false }] } });
+  }
 }

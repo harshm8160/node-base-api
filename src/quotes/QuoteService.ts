@@ -1,21 +1,19 @@
 import type { Quote } from '@prisma/client';
 import { z } from 'zod';
-import { BaseService, type Caller } from '../base/BaseService';
+import { BaseService, type RequestData } from '../base/BaseService';
 import { badRequest } from '../base/errors';
 import { db } from '../db';
 
+const DAY = 24 * 60 * 60 * 1000;
 const DAYS_VALID = 30;
 
-const createSchema = z.object({ productId: z.number().int().positive(), areaSqm: z.number().positive().max(100_000) }).strict();
-const updateSchema = z
-  .object({ areaSqm: z.number().positive().max(100_000), status: z.enum(['draft', 'accepted']) })
-  .partial()
-  .strict();
+const areaSqm = z.number().positive().max(100_000);
+const createSchema = z.object({ productId: z.number().int().positive(), areaSqm }).strict();
+const updateSchema = z.object({ areaSqm }).strict();
+const noInput = z.object({}).strict();
 
-/** A resource with its own rules. It overrides only the parts that are different. */
+/** A resource with its own rules: prices, owners, virtual fields and one extra action. */
 export class QuoteService extends BaseService<Quote> {
-  protected readonly name = 'Quote';
-  protected readonly model = db.quote;
   protected readonly fields = {
     id: 'number',
     productId: 'number',
@@ -26,37 +24,72 @@ export class QuoteService extends BaseService<Quote> {
   protected readonly createSchema = createSchema;
   protected readonly updateSchema = updateSchema;
 
-  /** `expired` is not a column, but it is still answered by the database. */
-  protected readonly computedFilters = {
+  /** `?filters[expired]=true`. It is not a column, but the database still answers it. */
+  protected readonly virtualFilters = {
     expired: (value: string) => {
       if (value !== 'true' && value !== 'false') throw badRequest('"expired" must be true or false');
       return { validUntil: value === 'true' ? { lt: new Date() } : { gte: new Date() } };
     },
   };
 
-  /** Customers see only their own quotes. The base uses this for list, get, update and delete. */
-  protected visibleTo(caller: Caller) {
-    return caller.role === 'admin' ? {} : { customerId: caller.id };
-  }
+  /** `?expands=product,daysToExpiry` */
+  protected readonly expandRelations = { product: { select: { id: true, name: true, color: true } } };
+  protected readonly expandFunctions = {
+    daysToExpiry: (quote: Quote) => Math.max(0, Math.ceil((quote.validUntil.getTime() - Date.now()) / DAY)),
+  };
 
-  /** Customers may write too, but `visibleTo` keeps them to their own quotes. */
-  protected assertCanWrite(): void {}
+  constructor() {
+    super('quote');
+  }
 
   /** The price comes from the product, never from the request, so a caller cannot set it. */
-  protected async beforeCreate(data: z.infer<typeof createSchema>, caller: Caller) {
-    const validUntil = new Date(Date.now() + DAYS_VALID * 24 * 60 * 60 * 1000);
-    return { ...data, customerId: caller.id, totalCents: await this.total(data.productId, data.areaSqm), validUntil };
+  protected async create(data: z.infer<typeof createSchema>, reqData: RequestData): Promise<Quote> {
+    const totalCents = await this.total(data.productId, data.areaSqm);
+    const validUntil = new Date(Date.now() + DAYS_VALID * DAY);
+    return this.model.create({ data: { ...data, customerId: reqData.caller!.id, totalCents, validUntil } });
   }
 
-  protected async beforeUpdate(data: z.infer<typeof updateSchema>, existing: Quote) {
-    if (existing.status === 'accepted') throw badRequest('An accepted quote cannot be changed');
-    if (data.areaSqm === undefined) return data;
-    return { ...data, totalCents: await this.total(existing.productId, data.areaSqm) };
+  protected async update(id: number, existing: Quote, data: z.infer<typeof updateSchema>): Promise<Quote> {
+    this.assertDraft(existing);
+    const totalCents = await this.total(existing.productId, data.areaSqm);
+    // The status is checked again here, in case the quote was accepted a moment ago.
+    return this.model.update({ where: { id, status: 'draft' }, data: { ...data, totalCents } });
   }
 
-  private async total(productId: number, areaSqm: number): Promise<number> {
+  protected async delete(id: number, _reqData: RequestData, existing: Quote): Promise<Quote> {
+    this.assertDraft(existing);
+    return this.model.delete({ where: { id, status: 'draft' } });
+  }
+
+  /** A custom action: POST /quotes/:id/accept. The flow does the same checks as a normal update. */
+  handleAccept(id: number, reqData: RequestData): Promise<Quote> {
+    return this.updateFlow(
+      id,
+      reqData,
+      async (existing) => {
+        this.assertDraft(existing);
+        if (existing.validUntil < new Date()) throw badRequest('This quote has expired');
+        return this.model.update({ where: { id, status: 'draft' }, data: { status: 'accepted' } });
+      },
+      noInput,
+    );
+  }
+
+  /** Customers see and change only their own quotes. */
+  protected ownerFilter(customerId: number) {
+    return { customerId };
+  }
+
+  /** Customers may create quotes. `create` always makes the caller the owner. */
+  protected async checkAuthorizationForCreate(): Promise<void> {}
+
+  private assertDraft(quote: Quote): void {
+    if (quote.status !== 'draft') throw badRequest('An accepted quote cannot be changed');
+  }
+
+  private async total(productId: number, area: number): Promise<number> {
     const product = await db.product.findUnique({ where: { id: productId } });
-    if (!product) throw badRequest('This product does not exist');
-    return Math.round(product.pricePerSqmCents * areaSqm);
+    if (!product || product.archived) throw badRequest('This product is not available');
+    return Math.round(product.pricePerSqmCents * area);
   }
 }

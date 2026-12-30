@@ -1,17 +1,19 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { BaseController } from './base/BaseController';
 import { ApiError } from './base/errors';
 import { demoAuth } from './demoAuth';
+import { ProductController } from './products/ProductController';
 import { ProductService } from './products/ProductService';
+import { QuoteController } from './quotes/QuoteController';
 import { QuoteService } from './quotes/QuoteService';
 
-export function createApp(services = { products: new ProductService(), quotes: new QuoteService() }) {
+export function createApp() {
   const app = express();
+  app.set('query parser', 'extended'); // reads filters[color]=grey as an object
   app.use(express.json());
   app.use(demoAuth);
 
-  app.use('/products', new BaseController(services.products).routes());
-  app.use('/quotes', new BaseController(services.quotes).routes());
+  app.use('/products', new ProductController(new ProductService()).routes());
+  app.use('/quotes', new QuoteController(new QuoteService()).routes());
 
   app.use((_req, res) => {
     res.status(404).json({ error: 'Page not found' });
@@ -26,7 +28,8 @@ export function createApp(services = { products: new ProductService(), quotes: n
     } else if (error?.code === 'P2003') {
       res.status(409).json({ error: 'Other records still use this one' });
     } else if (error?.code === 'P2025') {
-      res.status(404).json({ error: 'Record not found' }); // deleted by someone else a moment ago
+      // Someone else changed or deleted the record a moment ago.
+      res.status(409).json({ error: 'This record has just changed. Load it again.' });
     } else {
       console.error(error);
       res.status(500).json({ error: 'Something went wrong' });

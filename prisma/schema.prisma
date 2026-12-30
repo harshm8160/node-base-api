@@ -13,6 +13,7 @@ model Product {
   material         String
   color            String
   pricePerSqmCents Int
+  archived         Boolean  @default(false)
   createdAt        DateTime @default(now())
   quotes           Quote[]
 }

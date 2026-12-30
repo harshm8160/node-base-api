@@ -3,65 +3,52 @@ import { badRequest } from './errors';
 export type FieldType = 'string' | 'number' | 'date';
 export type Fields = Record<string, FieldType>;
 export type Where = Record<string, unknown>;
+export type OrderBy = Record<string, 'asc' | 'desc'>[];
 
-/** A filter that is not a column, such as `expired=true`. It returns a database condition. */
-export type ComputedFilters = Record<string, (value: string) => Where>;
-
-export interface ListArgs {
-  where: Where;
-  orderBy: Record<string, 'asc' | 'desc'>[];
-  page: number;
-  pageSize: number;
-}
+/** A filter that is not a column, such as `filters[expired]=true`. It returns a database condition. */
+export type VirtualFilters = Record<string, (value: string) => Where>;
 
 const MAX_PAGE_SIZE = 100;
-const RESERVED = ['page', 'pageSize', 'sort'];
-const OPERATORS = ['min', 'max', 'like'];
+const PARAMETERS = ['filters', 'sort', 'page', 'pageSize', 'expands'];
 
 /**
- * Turns `?page=2&sort=-price&color=grey&price_min=2000` into database arguments.
+ * Turns `?filters[color]=grey&sort=-name&page=2` into database arguments.
  *
- * Every filter becomes part of `where`, computed ones too. So the rows and the total
+ * Every filter becomes part of `where`, virtual ones too. So the rows and the total
  * count always describe the same data, and a page is never short of rows.
  */
-export function parseListQuery(query: Record<string, unknown>, fields: Fields, computed: ComputedFilters = {}): ListArgs {
-  const conditions: Where[] = [];
-
-  for (const [key, raw] of Object.entries(query)) {
-    if (RESERVED.includes(key)) continue;
-    if (typeof raw !== 'string') throw badRequest(`Use "${key}" only once`);
-
-    if (Object.hasOwn(computed, key)) {
-      conditions.push(computed[key]!(raw));
-      continue;
-    }
-
-    const operator = OPERATORS.find((op) => key.endsWith(`_${op}`));
-    const field = operator ? key.slice(0, -operator.length - 1) : key;
-    const type = Object.hasOwn(fields, field) ? fields[field] : undefined;
-    if (!type) throw badRequest(`Unknown filter "${key}"`);
-    conditions.push({ [field]: condition(key, operator, type, raw) });
+export function parseListQuery(query: Record<string, unknown>, fields: Fields, virtualFilters: VirtualFilters) {
+  for (const key of Object.keys(query)) {
+    if (!PARAMETERS.includes(key)) throw badRequest(`Unknown option "${key}"`);
   }
-
   return {
-    where: conditions.length ? { AND: conditions } : {},
+    where: parseFilters(query.filters, fields, virtualFilters),
     orderBy: parseSort(query.sort, fields),
     page: positiveInt(query.page, 'page', 1),
     pageSize: Math.min(positiveInt(query.pageSize, 'pageSize', 20), MAX_PAGE_SIZE),
+    expands: query.expands,
   };
 }
 
-function condition(key: string, operator: string | undefined, type: FieldType, raw: string): unknown {
-  if (operator === 'like') {
-    if (type !== 'string') throw badRequest(`"${key}" works only on text`);
-    return { contains: raw };
-  }
-  if (operator && type === 'string') throw badRequest(`"${key}" does not work on text`);
+function parseFilters(raw: unknown, fields: Fields, virtualFilters: VirtualFilters): Where {
+  if (raw === undefined) return {};
+  if (!isObject(raw)) throw badRequest('Write filters like filters[color]=grey');
 
-  const value = toValue(key, type, raw);
-  if (operator === 'min') return { gte: value };
-  if (operator === 'max') return { lte: value };
-  return value;
+  const conditions = Object.entries(raw).map(([key, value]) => {
+    if (Object.hasOwn(virtualFilters, key)) return virtualFilters[key]!(text(key, value));
+    const type = Object.hasOwn(fields, key) ? fields[key] : undefined;
+    if (!type) throw badRequest(`Unknown filter "${key}"`);
+    if (!isObject(value)) return { [key]: toValue(key, type, text(key, value)) };
+    return { AND: Object.entries(value).map(([operator, v]) => ({ [key]: condition(key, type, operator, text(key, v)) })) };
+  });
+  return { AND: conditions };
+}
+
+function condition(key: string, type: FieldType, operator: string, raw: string): Where {
+  if (operator === 'like' && type === 'string') return { contains: raw };
+  if ((operator === 'gte' || operator === 'lte') && type !== 'string') return { [operator]: toValue(key, type, raw) };
+  if (operator === 'in') return { in: raw.split(',').map((value) => toValue(key, type, value)) };
+  throw badRequest(`"${operator}" does not work on "${key}"`);
 }
 
 function toValue(key: string, type: FieldType, raw: string): string | number | Date {
@@ -76,7 +63,7 @@ function toValue(key: string, type: FieldType, raw: string): string | number | D
   return date;
 }
 
-function parseSort(raw: unknown, fields: Fields): ListArgs['orderBy'] {
+function parseSort(raw: unknown, fields: Fields): OrderBy {
   // The id always comes last. Without it, rows with equal values can repeat on two pages.
   if (raw === undefined) return [{ id: 'desc' }];
   const field = typeof raw === 'string' ? raw.replace(/^-/, '') : '';
@@ -89,4 +76,13 @@ function positiveInt(raw: unknown, name: string, fallback: number): number {
   if (raw === undefined) return fallback;
   if (typeof raw !== 'string' || !/^[1-9]\d{0,8}$/.test(raw)) throw badRequest(`"${name}" must be a positive whole number`);
   return Number(raw);
+}
+
+function text(key: string, value: unknown): string {
+  if (typeof value !== 'string') throw badRequest(`Use the filter "${key}" only once`);
+  return value;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
